@@ -1,0 +1,141 @@
+name: Data Platform CI/CD
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main]
+
+env:
+  PYTHON_VERSION: "3.11"
+
+jobs:
+  test:
+    name: Run Tests
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python ${{ env.PYTHON_VERSION }}
+        uses: actions/setup-python@v4
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: "pip"
+
+      - name: Install dependencies
+        run: |
+          pip install pandas numpy pyarrow psycopg2-binary boto3 \
+                      pytest pytest-cov pytest-mock requests
+
+      - name: Run unit tests
+        run: |
+          pytest tests/ -v \
+            --cov=src \
+            --cov=spark \
+            --cov-report=xml \
+            --cov-report=html \
+            --tb=short
+
+      - name: Upload coverage report
+        uses: codecov/codecov-action@v3
+        with:
+          file: ./coverage.xml
+          fail_ci_if_error: false
+
+  lint:
+    name: Lint & Format
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v4
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Install linters
+        run: pip install flake8 black isort
+
+      - name: Run flake8
+        run: flake8 src/ spark/ airflow/dags/ --max-line-length=100 --ignore=E501,W503
+
+      - name: Check black formatting
+        run: black --check src/ spark/ airflow/dags/
+
+  validate-dags:
+    name: Validate Airflow DAGs
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Airflow (standalone)
+        run: pip install apache-airflow==2.8.0
+
+      - name: Validate DAGs syntax
+        run: |
+          python -c "
+          import sys, os
+          os.environ['AIRFLOW_HOME'] = '/tmp/airflow'
+          os.environ['AIRFLOW__CORE__LOAD_EXAMPLES'] = 'False'
+          from airflow.models import DagBag
+          dagbag = DagBag('airflow/dags', include_examples=False)
+          if dagbag.import_errors:
+              print('DAG import errors:')
+              for path, err in dagbag.import_errors.items():
+                  print(f'  {path}: {err}')
+              sys.exit(1)
+          print(f'All {len(dagbag.dags)} DAGs valid')
+          "
+
+  build-and-push:
+    name: Build Docker Images
+    runs-on: ubuntu-latest
+    needs: [test, lint]
+    if: github.ref == 'refs/heads/main'
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ secrets.AWS_REGION }}
+
+      - name: Login to Amazon ECR
+        id: login-ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Build and push Airflow image
+        env:
+          ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+          IMAGE_TAG: ${{ github.sha }}
+        run: |
+          docker build -t $ECR_REGISTRY/ecommerce-airflow:$IMAGE_TAG \
+            -f docker/Dockerfile.airflow .
+          docker push $ECR_REGISTRY/ecommerce-airflow:$IMAGE_TAG
+          echo "image=$ECR_REGISTRY/ecommerce-airflow:$IMAGE_TAG" >> $GITHUB_OUTPUT
+
+  deploy-staging:
+    name: Deploy to Staging
+    runs-on: ubuntu-latest
+    needs: build-and-push
+    environment: staging
+    if: github.ref == 'refs/heads/main'
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Deploy DAGs to S3 (MWAA)
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+        run: |
+          aws s3 sync airflow/dags/ s3://${{ secrets.MWAA_BUCKET }}/dags/ \
+            --delete \
+            --region ${{ secrets.AWS_REGION }}
+          echo "DAGs deployed to MWAA"

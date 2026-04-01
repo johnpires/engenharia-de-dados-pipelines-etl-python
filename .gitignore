@@ -1,0 +1,72 @@
+# Environment
+.env
+*.env.local
+
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+.Python
+.venv/
+venv/
+env/
+*.egg-info/
+dist/
+build/
+.eggs/
+*.whl
+.pytest_cache/
+.coverage
+htmlcov/
+.mypy_cache/
+
+# Airflow
+airflow/logs/**
+airflow/plugins/__pycache__/
+*.db
+airflow.cfg
+airflow_home/
+
+# Spark
+spark-warehouse/
+derby.log
+metastore_db/
+
+# Great Expectations
+great_expectations/uncommitted/
+great_expectations/.ge_store_backend_id
+
+# Data files
+data/raw/
+data/processed/
+*.parquet
+*.csv.gz
+*.avro
+
+# Jupyter
+.ipynb_checkpoints/
+*.ipynb
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# Docker
+docker/postgres/data/
+docker/minio/data/
+
+# Terraform
+terraform/.terraform/
+terraform/*.tfstate
+terraform/*.tfstate.backup
+terraform/.terraform.lock.hcl
+
+# Logs
+logs/
+*.log
+
+# OS
+.DS_Store
+Thumbs.db
